@@ -1,0 +1,363 @@
+%% ==========================================================
+% PROYECTO FINAL
+% PROCESAMIENTO DE SEÑALES
+% Ecualizador Espectral con STFT
+%% ==========================================================
+
+clear;
+close all;
+clc;
+
+%% ==========================================================
+%% PASO 1 - CONFIGURACION Y SEÑALES DE PRUEBA
+%% ==========================================================
+
+fs = 44100;
+
+t = (0:fs-1)/fs;
+
+%% Señal Chirp
+
+x_chirp = chirp(t,200,1,4000);
+
+%% Señal de tonos
+
+x_tonos = 0.5*sin(2*pi*440*t) + ...
+          0.3*sin(2*pi*1000*t) + ...
+          0.2*sin(2*pi*3000*t);
+
+%% Audio real
+
+[x_audio,fs_audio] = audioread('audio.ogg');
+
+if size(x_audio,2) > 1
+    x_audio = x_audio(:,1);
+end
+
+x_audio = resample(x_audio,fs,fs_audio);
+
+%% Figura 1
+
+figure;
+
+subplot(3,1,1)
+plot(t,x_chirp)
+title('Señal Chirp')
+xlabel('Tiempo (s)')
+ylabel('Amplitud')
+
+subplot(3,1,2)
+plot(t,x_tonos)
+title('Suma de Tonos')
+xlabel('Tiempo (s)')
+ylabel('Amplitud')
+
+subplot(3,1,3)
+plot((0:length(x_audio)-1)/fs,x_audio)
+title('Audio Real')
+xlabel('Tiempo (s)')
+ylabel('Amplitud')
+
+%% ==========================================================
+%% RUIDO AWGN
+%% ==========================================================
+
+SNR_dB = 10;
+
+potencia = mean(x_chirp.^2);
+
+potencia_ruido = potencia/(10^(SNR_dB/10));
+
+ruido = sqrt(potencia_ruido)*randn(size(x_chirp));
+
+x_ruidosa = x_chirp + ruido;
+
+%% Figura 2
+
+figure;
+
+subplot(2,1,1)
+plot(t,x_chirp)
+title('Chirp Original')
+xlabel('Tiempo (s)')
+ylabel('Amplitud')
+
+subplot(2,1,2)
+plot(t,x_ruidosa)
+title('Chirp con Ruido AWGN (10 dB)')
+xlabel('Tiempo (s)')
+ylabel('Amplitud')
+
+%% ==========================================================
+%% PASO 2 - FILTRO FIR Y VENTANA HANN
+%% ==========================================================
+
+N_fft = 512;
+
+M = N_fft - 1;
+
+fc_norm = 1/N_fft;
+
+h0_hann = fir1(M,...
+               fc_norm,...
+               'low',...
+               hann(M+1));
+
+%% Figura 3
+
+figure;
+freqz(h0_hann,1,1024,fs);
+title('Filtro FIR Prototipo');
+
+%% Ventana Hann
+
+w_hann = hann(N_fft);
+
+%% Figura 4
+
+figure;
+freqz(w_hann,1,1024,fs);
+title('Ventana Hann');
+
+%% ==========================================================
+%% PASO 3 - STFT DEL CHIRP
+%% ==========================================================
+
+hop = N_fft/2;
+
+[S,f,t_stft] = stft(x_chirp,fs,...
+    'Window',w_hann,...
+    'OverlapLength',N_fft-hop,...
+    'FFTLength',N_fft,...
+    'FrequencyRange','onesided');
+
+%% Figura 5
+
+figure;
+
+imagesc(t_stft,...
+        f/1000,...
+        20*log10(abs(S)+1e-10))
+
+axis xy
+colorbar
+
+xlabel('Tiempo (s)')
+ylabel('Frecuencia (kHz)')
+
+title('Espectrograma STFT - Chirp')
+
+clim([-80 0])
+
+%% ==========================================================
+%% COMPARACION DE VENTANAS
+%% ==========================================================
+
+N_corta = 128;
+
+[S1,f1,t1] = stft(x_chirp,fs,...
+    'Window',hann(N_corta),...
+    'OverlapLength',N_corta/2,...
+    'FFTLength',N_corta,...
+    'FrequencyRange','onesided');
+
+N_larga = 2048;
+
+[S2,f2,t2] = stft(x_chirp,fs,...
+    'Window',hann(N_larga),...
+    'OverlapLength',N_larga/2,...
+    'FFTLength',N_larga,...
+    'FrequencyRange','onesided');
+
+[S3,f3,t3] = stft(x_chirp,fs,...
+    'Window',rectwin(512),...
+    'OverlapLength',256,...
+    'FFTLength',512,...
+    'FrequencyRange','onesided');
+
+%% Figura 6
+
+figure;
+
+subplot(3,1,1)
+
+imagesc(t1,f1/1000,20*log10(abs(S1)+1e-10))
+
+axis xy
+
+title('Hann N = 128')
+
+ylabel('kHz')
+
+colorbar
+
+subplot(3,1,2)
+
+imagesc(t2,f2/1000,20*log10(abs(S2)+1e-10))
+
+axis xy
+
+title('Hann N = 2048')
+
+ylabel('kHz')
+
+colorbar
+
+subplot(3,1,3)
+
+imagesc(t3,f3/1000,20*log10(abs(S3)+1e-10))
+
+axis xy
+
+title('Rectangular N = 512')
+
+xlabel('Tiempo (s)')
+
+ylabel('kHz')
+
+colorbar
+
+%% ==========================================================
+%% PASO 4 - FILTRO PROTOTIPO KAISER
+%% ==========================================================
+
+N_bancos = 16;
+
+M_proto = 256;
+
+fc_norm = 1/N_bancos;
+
+beta_kaiser = 5;
+
+h0 = fir1(M_proto,...
+          fc_norm,...
+          'low',...
+          kaiser(M_proto+1,beta_kaiser));
+
+%% Figura 7
+
+figure;
+
+freqz(h0,1,4096,fs);
+
+title('Filtro Prototipo Kaiser');
+
+%% ==========================================================
+%% BANCO DFT MODULADO
+%% ==========================================================
+
+n_idx = (0:M_proto)';
+
+H_banco = complex(zeros(M_proto+1,N_bancos));
+
+for k = 0:N_bancos-1
+
+    H_banco(:,k+1) = h0(:).* ...
+                     exp(1j*2*pi*k*n_idx/N_bancos);
+
+end
+
+disp('Tamano banco:')
+disp(size(H_banco))
+
+%% Figura 8
+
+figure;
+hold on;
+
+for k = 1:N_bancos
+
+    [H,w] = freqz(H_banco(:,k),...
+                  1,...
+                  4096,...
+                  fs);
+
+    plot(w/1000,...
+         20*log10(abs(H)+1e-12),...
+         'LineWidth',1)
+
+end
+
+xlabel('Frecuencia (kHz)')
+ylabel('Magnitud (dB)')
+
+title('Banco DFT Modulado - 16 Canales')
+
+ylim([-100 10])
+
+grid on
+N_fft = 512;
+
+ventanas_test = {hann(N_fft), ...
+    hamming(N_fft), ...
+    rectwin(N_fft), ...
+    bartlett(N_fft), ...
+    blackman(N_fft)};
+
+nombres = {'Hann',...
+    'Hamming',...
+    'Rectangular',...
+    'Bartlett',...
+    'Blackman'};
+
+hops_test = [256 128 64];
+
+fprintf('\n');
+fprintf('%-15s %-10s %-10s\n','Ventana','Hop','COLA');
+fprintf('---------------------------------------\n');
+
+for i = 1:length(ventanas_test)
+
+    for j = 1:length(hops_test)
+
+        ok = iscola(ventanas_test{i},hops_test(j));
+
+        fprintf('%-15s %-10d %-10d\n',...
+            nombres{i},...
+            hops_test(j),...
+            ok);
+
+    end
+
+end
+iscola(hann(512,'periodic'),256)
+
+iscola(hamming(512,'periodic'),256)
+
+iscola(bartlett(512),256)
+%% ==========================================================
+%% PRUEBA DE RECONSTRUCCION
+%% ==========================================================
+
+N_fft = 512;
+
+ventana = hann(N_fft,'periodic');
+
+hop = N_fft/2;
+
+[S,f,t_stft] = stft(x_audio,fs,...
+    'Window',ventana,...
+    'OverlapLength',N_fft-hop,...
+    'FFTLength',N_fft,...
+    'FrequencyRange','onesided');
+
+x_rec = istft(S,fs,...
+    'Window',ventana,...
+    'OverlapLength',N_fft-hop,...
+    'FFTLength',N_fft,...
+    'FrequencyRange','onesided');
+
+%% Ajustar longitudes
+
+L = min(length(x_audio),length(x_rec));
+
+x_audio2 = x_audio(1:L);
+
+x_rec = x_rec(1:L);
+
+%% Error RMS
+
+error_rms = rms(x_audio2 - x_rec);
+
+fprintf('\n');
+fprintf('Error RMS = %.12f\n',error_rms);
